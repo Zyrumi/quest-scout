@@ -1,0 +1,4 @@
+CLEANROOM.md
+*.bak
+*.zip
+__pycache__/

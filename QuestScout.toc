@@ -1,0 +1,10 @@
+## Interface: 16001
+## Title: Quest Scout
+## Notes: Shows quest level, chain step, dungeon lead and final reward in the quest giver windows.
+## Version: 0.1.0
+## SavedVariables: QuestScoutDB
+## X-License: GPL-3.0 (quest data from QuestieDB, GPL-3.0)
+
+Data.lua
+Chain.lua
+UI.lua
