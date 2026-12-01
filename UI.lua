@@ -2,7 +2,7 @@
 local ADDON, ns = ...
 local Chain = ns.Chain
 
-local DEFAULTS = { list = true, hover = true, box = true, sellMarker = true }
+local DEFAULTS = { list = true, hover = true, box = true, logBox = true, sellMarker = true }
 local db
 ns.Game = {}
 
@@ -337,17 +337,29 @@ end
 ---------------------------------------------------------------------------
 -- Box beside the quest detail page
 ---------------------------------------------------------------------------
-local box
-local function boxAnchor()
+-- The game puts the quest giver's portrait to the right of the window; the box goes below it.
+local function boxAnchor(window, x, y)
 	local scene = QuestModelScene
-	if scene and scene:IsShown() and scene:GetParent() == QuestFrame then
+	if scene and scene:IsShown() and scene:GetParent() == window then
 		local text = scene.ModelTextFrame
 		if text and text:IsShown() then return text, "BOTTOMLEFT", 0, -4 end
 		return scene, "BOTTOMLEFT", 0, -4
 	end
-	return QuestFrame, "TOPRIGHT", 4, -30
+	return window, "TOPRIGHT", x, y
 end
 
+local function placeBox(box, window, questID, x, y)
+	box:SetOwner(window, "ANCHOR_NONE")
+	box:SetFrameStrata("HIGH")
+	box:ClearAllPoints()
+	local anchor, point, ax, ay = boxAnchor(window, x, y)
+	box:SetPoint("TOPLEFT", anchor, point, ax, ay)
+	fillTooltip(box, ns.Describe(questID))
+	box:Show()
+end
+
+-- NPC quest window (before you accept)
+local box
 local function hideBox()
 	if box then box:Hide() end
 end
@@ -359,13 +371,25 @@ local function showBox()
 	if not box then
 		box = CreateFrame("GameTooltip", "QuestScoutBox", QuestFrame, "GameTooltipTemplate")
 	end
-	box:SetOwner(QuestFrame, "ANCHOR_NONE")
-	box:SetFrameStrata("HIGH")
-	box:ClearAllPoints()
-	local anchor, point, x, y = boxAnchor()
-	box:SetPoint("TOPLEFT", anchor, point, x, y)
-	fillTooltip(box, ns.Describe(questID))
-	box:Show()
+	placeBox(box, QuestFrame, questID, 4, -30)
+end
+
+-- Quest log on the world map (quests you already have)
+local logBox
+local function hideLogBox()
+	if logBox then logBox:Hide() end
+end
+
+local function showLogBox()
+	local details = QuestMapFrame and QuestMapFrame.DetailsFrame
+	if not (db.logBox and details and details:IsShown()) then hideLogBox(); return end
+	local questID = details.questID
+	if not questID or questID == 0 then hideLogBox(); return end
+	local window = QuestMapFrame:GetParent() or WorldMapFrame
+	if not logBox then
+		logBox = CreateFrame("GameTooltip", "QuestScoutLogBox", window, "GameTooltipTemplate")
+	end
+	placeBox(logBox, window, questID, 4, -30)
 end
 
 ---------------------------------------------------------------------------
@@ -432,6 +456,7 @@ Refresh = function()
 	refreshGossip()
 	refreshGreeting()
 	if box and box:IsShown() then showBox() end
+	if logBox and logBox:IsShown() then showLogBox() end
 	markBestSell()
 end
 
@@ -453,6 +478,7 @@ local function registerSettings()
 	addBox("list", "Level and tags in quest lists", "Shows [level] before each quest and short tags like (chain 2/5, leads to dungeon, rare reward) in the quest giver's list.")
 	addBox("hover", "Details when hovering a quest", "Hover a quest in the quest giver's list to see its chain, dungeon and final reward.")
 	addBox("box", "Details beside the quest text", "Shows the chain, dungeon and final reward next to the quest window when you read a quest.")
+	addBox("logBox", "Details beside your quest log", "Shows the same details next to the map when you open a quest in your quest log.")
 	addBox("sellMarker", "Mark the reward that sells for the most", "Puts a gold coin on the reward choice with the highest sell price when you hand in a quest.")
 	Settings.RegisterAddOnCategory(category)
 	ns.category = category
@@ -477,6 +503,12 @@ events:SetScript("OnEvent", function(self, event, arg1, arg2)
 		if QuestFrameDetailPanel then
 			QuestFrameDetailPanel:HookScript("OnShow", function() C_Timer.After(0, showBox) end)
 			QuestFrameDetailPanel:HookScript("OnHide", hideBox)
+		end
+		if QuestMapFrame_ShowQuestDetails then
+			hooksecurefunc("QuestMapFrame_ShowQuestDetails", function() C_Timer.After(0, showLogBox) end)
+		end
+		if QuestMapFrame and QuestMapFrame.DetailsFrame then
+			QuestMapFrame.DetailsFrame:HookScript("OnHide", hideLogBox)
 		end
 		if QuestFrameRewardPanel then
 			QuestFrameRewardPanel:HookScript("OnShow", function() C_Timer.After(0, markBestSell) end)
