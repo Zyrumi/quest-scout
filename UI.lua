@@ -4,7 +4,7 @@ local ADDON, ns = ...
 local Chain = ns.Chain
 
 local DEFAULTS = { list = true, hover = true, box = true, logBox = true, sellMarker = true,
-	bagsKind = "all", bagsHideDone = true }
+	bagsKind = "all", bagsHideDone = true, bagsUpgrades = true }
 local db
 ns.Game = {}
 
@@ -656,11 +656,56 @@ function ns.BagRows()
 	return rows
 end
 
--- Rows for one filter tab ("all" or a kind), optionally without the done ones.
-function ns.BagFilter(rows, kind, hideDone)
+-- What the character already carries, per kind: the slots a quest bag must beat to be an upgrade.
+-- Bags: the smallest normal bag in the four bag slots (0 while a slot is empty).
+-- Soul and reagent bags: the biggest one equipped. Quivers and ammo pouches share one number,
+-- the biggest of either, since a hunter only uses one.
+local BAG_KINDS = { [1] = { [0] = "bag", [1] = "soul bag", [11] = "reagent bag" },
+	[11] = { [2] = "quiver", [3] = "ammo pouch" } }
+
+local function bagSlotInfo(bag)
+	local C = C_Container
+	local slots = (C and C.GetContainerNumSlots and C.GetContainerNumSlots(bag))
+		or (GetContainerNumSlots and GetContainerNumSlots(bag)) or 0
+	local inv = C and C.ContainerIDToInventoryID and C.ContainerIDToInventoryID(bag)
+	local itemID = inv and GetInventoryItemID and GetInventoryItemID("player", inv)
+	if not itemID or slots == 0 then return nil, 0 end
+	local getInfo = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
+	local _, _, _, _, _, classID, subID = getInfo(itemID)
+	local kinds = BAG_KINDS[classID]
+	return kinds and kinds[subID] or "other", slots
+end
+
+function ns.EquippedBags()
+	local have = { bag = nil, ["soul bag"] = 0, ["reagent bag"] = 0, quiver = 0 }
+	local bagSlots = NUM_BAG_SLOTS or 4
+	local last = NUM_TOTAL_EQUIPPED_BAG_SLOTS or bagSlots
+	for bag = 1, math.max(last, bagSlots) do
+		local kind, slots = bagSlotInfo(bag)
+		if kind == "bag" then
+			if not have.bag or slots < have.bag then have.bag = slots end
+		elseif kind == "ammo pouch" or kind == "quiver" then
+			have.quiver = math.max(have.quiver, slots)
+		elseif kind then
+			if have[kind] then have[kind] = math.max(have[kind], slots) end
+		elseif bag <= bagSlots then
+			have.bag = 0 -- an empty bag slot: any bag is an upgrade
+		end
+	end
+	have.bag = have.bag or 0
+	have["ammo pouch"] = have.quiver
+	return have
+end
+
+-- Rows for one filter tab ("all" or a kind), optionally without the done ones and,
+-- given what the character carries (ns.EquippedBags), without the ones that are no bigger.
+function ns.BagFilter(rows, kind, hideDone, have)
 	local out = {}
 	for _, r in ipairs(rows) do
-		if (kind == "all" or r.kind == kind) and not (hideDone and r.done) then out[#out + 1] = r end
+		if (kind == "all" or r.kind == kind) and not (hideDone and r.done)
+			and not (have and r.slots <= (have[r.kind] or 0)) then
+			out[#out + 1] = r
+		end
 	end
 	return out
 end
@@ -762,13 +807,15 @@ local function renderBags()
 	local all = ns.BagRows()
 	local hideDone = db.bagsHideDone
 	f.hideDone:SetChecked(hideDone)
+	f.upgrades:SetChecked(db.bagsUpgrades)
+	local have = db.bagsUpgrades and ns.EquippedBags() or nil
 
 	-- Tabs: only kinds this character can get, each with how many it lists.
 	local prev, selected
 	for i, filter in ipairs(FILTERS) do
 		local tab = f.tabs[i]
 		if #ns.BagFilter(all, filter.key, false) > 0 then
-			tab:SetText(filter.label .. " (" .. #ns.BagFilter(all, filter.key, hideDone) .. ")")
+			tab:SetText(filter.label .. " (" .. #ns.BagFilter(all, filter.key, hideDone, have) .. ")")
 			if PanelTemplates_TabResize then PanelTemplates_TabResize(tab, 0) end
 			tab:ClearAllPoints()
 			if prev then
@@ -786,7 +833,7 @@ local function renderBags()
 	if not selected then selected, db.bagsKind = 1, "all" end
 	selectTab(f, selected)
 
-	local rows = ns.BagFilter(all, db.bagsKind, hideDone)
+	local rows = ns.BagFilter(all, db.bagsKind, hideDone, have)
 	local content, width = f.content, f.content:GetWidth()
 	for i, r in ipairs(rows) do
 		local row = f.rows[i] or makeRow(content)
@@ -813,6 +860,8 @@ local function renderBags()
 
 	if #all == 0 then
 		f.empty:SetText("No quests for this character reward a bag, quiver or ammo pouch.")
+	elseif #rows == 0 and have and #ns.BagFilter(all, db.bagsKind, hideDone) > 0 then
+		f.empty:SetText("Your bags are already this big. Untick Upgrades only to see the rest.")
 	elseif #rows == 0 then
 		f.empty:SetText("You have done all of these. Untick Hide done to see them.")
 	else
@@ -847,21 +896,34 @@ function ns.ToggleBags()
 		f.empty = content:CreateFontString(nil, "OVERLAY", "GameFontDisable")
 		f.empty:SetPoint("TOP", content, "TOP", 0, -20)
 
-		-- Bottom bar: Hide done inside the window, kind tabs hanging below it.
-		local cb = CreateFrame("CheckButton", nil, f, "UICheckButtonTemplate")
-		cb:SetSize(24, 24)
-		cb:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 12, 9)
-		local label = cb.Text or cb.text
-		if not label then
-			label = cb:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-			label:SetPoint("LEFT", cb, "RIGHT", 2, 0)
+		-- Bottom bar: Hide done and Upgrades only inside the window, kind tabs hanging below it.
+		local function checkBox(text, key, x, tip)
+			local cb = CreateFrame("CheckButton", nil, f, "UICheckButtonTemplate")
+			cb:SetSize(24, 24)
+			cb:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", x, 9)
+			local label = cb.Text or cb.text
+			if not label then
+				label = cb:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+				label:SetPoint("LEFT", cb, "RIGHT", 2, 0)
+			end
+			label:SetText(text)
+			cb:SetScript("OnClick", function(self)
+				db[key] = self:GetChecked() and true or false
+				renderBags()
+			end)
+			cb:SetScript("OnEnter", function(self)
+				GameTooltip:SetOwner(self, "ANCHOR_TOP")
+				GameTooltip:AddLine(text, 1, 1, 1)
+				GameTooltip:AddLine(tip, nil, nil, nil, true)
+				GameTooltip:Show()
+			end)
+			cb:SetScript("OnLeave", rowLeave)
+			return cb
 		end
-		label:SetText("Hide done")
-		cb:SetScript("OnClick", function(self)
-			db.bagsHideDone = self:GetChecked() and true or false
-			renderBags()
-		end)
-		f.hideDone = cb
+		f.hideDone = checkBox("Hide done", "bagsHideDone", 12,
+			"Leave out bags from quests you have already done.")
+		f.upgrades = checkBox("Upgrades only", "bagsUpgrades", 130,
+			"Leave out bags that are no bigger than your smallest equipped bag, or your quiver, ammo pouch, soul bag or reagent bag.")
 
 		local useTabs = PanelTemplates_SetTab ~= nil
 		f.tabs = {}
@@ -955,7 +1017,8 @@ events:SetScript("OnEvent", function(self, event, arg1, arg2)
 		if TooltipDataProcessor and Enum.TooltipDataType then
 			TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, onRewardTooltip)
 		end
-		for _, e in ipairs({ "PLAYER_LEVEL_UP", "ITEM_DATA_LOAD_RESULT", "QUEST_COMPLETE", "QUEST_TURNED_IN", "PLAYER_LOGIN" }) do
+		for _, e in ipairs({ "PLAYER_LEVEL_UP", "ITEM_DATA_LOAD_RESULT", "QUEST_COMPLETE", "QUEST_TURNED_IN", "PLAYER_LOGIN",
+			"BAG_CONTAINER_UPDATE", "BAG_UPDATE_DELAYED" }) do
 			pcall(self.RegisterEvent, self, e)
 		end
 	elseif event == "PLAYER_LOGIN" then
@@ -974,6 +1037,8 @@ events:SetScript("OnEvent", function(self, event, arg1, arg2)
 	elseif event == "QUEST_TURNED_IN" then
 		Chain.Reset()
 		queueRefresh()
+	elseif event == "BAG_CONTAINER_UPDATE" or event == "BAG_UPDATE_DELAYED" then
+		renderBags() -- a bag swapped in or out changes what counts as an upgrade (only while open)
 	end
 end)
 
