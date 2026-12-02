@@ -4,7 +4,7 @@ Quest Scout tells you what a quest is before you take it. In the quest giver's l
 
 Hover a quest in the list, open it, or open one of your own quests in the quest log, to see the details: level and required level, the chain's steps with the ones you have done, the one you are on and the ones you are still too low for, which dungeon it leads to, other quests it unlocks, and the items you get at the end of the chain. When a quest has several reward choices, a gold coin marks the one that sells for the most, both in the quest window and in your quest log.
 
-Type /qsc bags to list every quest your character can get that rewards a bag, reagent bag, soul bag, quiver or ammo pouch, with the slot count, the quest's level and who gives it and where. For a bag at the end of a chain the list names the chain's first quest and its quest giver. Quests you have done are ticked, and quests you are too low for show the level you need. Hover a bag to see its tooltip.
+Type /qsc bags to list every quest your character can get that rewards a bag, reagent bag, soul bag, quiver or ammo pouch. Each bag gets one row with its slot count, the quest and whether you have done it or are too low for it, and who gives the quest and where. For a bag at the end of a chain the row names where the chain starts. Tabs below the window show one kind at a time, and Hide done keeps only the bags you can still get. Hover a row for the bag's tooltip and every quest that gives it.
 
 Everything can be switched on or off under Options > AddOns > Quest Scout (or type /qsc).
 

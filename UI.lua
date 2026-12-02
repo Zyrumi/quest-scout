@@ -3,7 +3,8 @@
 local ADDON, ns = ...
 local Chain = ns.Chain
 
-local DEFAULTS = { list = true, hover = true, box = true, logBox = true, sellMarker = true }
+local DEFAULTS = { list = true, hover = true, box = true, logBox = true, sellMarker = true,
+	bagsKind = "all", bagsHideDone = true }
 local db
 ns.Game = {}
 
@@ -553,8 +554,16 @@ end
 ---------------------------------------------------------------------------
 -- Bag quests window (/qsc bags)
 ---------------------------------------------------------------------------
-local KIND_TITLE = { bag = "Bags", ["reagent bag"] = "Reagent bags", ["soul bag"] = "Soul bags",
-	quiver = "Quivers", ["ammo pouch"] = "Ammo pouches" }
+local FILTERS = {
+	{ key = "all", label = "All" },
+	{ key = "bag", label = "Bags" },
+	{ key = "reagent bag", label = "Reagent" },
+	{ key = "soul bag", label = "Soul" },
+	{ key = "quiver", label = "Quivers" },
+	{ key = "ammo pouch", label = "Ammo" },
+}
+local ROW_HEIGHT = 52
+local CHANCE_COLOR = "|cffff8040"
 
 local function placeText(area, x, y)
 	local name = C_Map and C_Map.GetAreaInfo and C_Map.GetAreaInfo(area)
@@ -574,153 +583,248 @@ local function whereText(questID)
 	return s[1] .. ", " .. table.concat(places, " or ")
 end
 
--- Bag-type rewards this character can get by quest, grouped by kind, lowest level first.
-function ns.BagEntries()
-	local entries = {}
+-- Where to go for a quest: its own giver, or the first quest of its chain.
+-- Returns a short line for the list and a longer one for the hover tooltip.
+function ns.BagStart(questID)
+	local info = Chain.Info(questID)
+	if info and info.isChain and info.index > 1 then
+		local first = info.path[1]
+		local s, from = Chain.Starter(first), whereText(first)
+		local chain = "Chain step " .. info.index .. " of " .. info.total
+		if s and s[2] == "item" then
+			local long = s[1] == questName(first) and ("Start the chain with the item " .. s[1])
+				or ("Start the chain with " .. questName(first) .. " from the item " .. s[1])
+			return chain .. ", starts with the item " .. s[1], long
+		end
+		return chain .. (from and (", starts at " .. from) or ""),
+			"Start the chain with " .. questName(first) .. (from and (" from " .. from) or "")
+	end
+	local from = whereText(questID)
+	if from then return "From " .. from, "From " .. from end
+end
+
+local function questOrder(a, b)
+	local da, dbn = C_QuestLog.IsQuestFlaggedCompleted(a), C_QuestLog.IsQuestFlaggedCompleted(b)
+	if da ~= dbn then return not da end
+	local la = Chain.RequiredLevel(a) or Chain.Level(a) or 0
+	local lb = Chain.RequiredLevel(b) or Chain.Level(b) or 0
+	if la ~= lb then return la < lb end
+	return a < b
+end
+
+-- One row per bag-type reward this character can get by quest. Copies of a quest (same name and
+-- giver, different ID) count once and are done if any copy is done. Not done first, then by level.
+function ns.BagRows()
+	local rows = {}
 	for itemID, bag in pairs(ns.BAGS or {}) do
-		local quests, level = {}, nil
+		local groups, keys = {}, {}
 		for q, items in pairs(ns.BAG_QUESTS or {}) do
 			for _, i in ipairs(items) do
 				if i == itemID and Chain.Allowed(q) then
-					quests[#quests + 1] = q
-					local l = Chain.RequiredLevel(q) or Chain.Level(q) or 0
-					if not level or l < level then level = l end
+					local s = Chain.Starter(q)
+					local key = (Chain.Name(q) or q) .. "|" .. (s and s[1] or "")
+					if not groups[key] then groups[key] = {}; keys[#keys + 1] = key end
+					table.insert(groups[key], q)
 				end
 			end
 		end
-		if #quests > 0 then
-			table.sort(quests)
-			entries[#entries + 1] = { item = itemID, slots = bag[1], kind = bag[2], quests = quests, level = level }
+		if #keys > 0 then
+			local quests, done, level = {}, true, nil
+			for _, key in ipairs(keys) do
+				local g = groups[key]
+				table.sort(g)
+				local pick = g[1]
+				for _, q in ipairs(g) do
+					if C_QuestLog.IsQuestFlaggedCompleted(q) or C_QuestLog.IsOnQuest(q) then pick = q; break end
+				end
+				quests[#quests + 1] = pick
+				if not C_QuestLog.IsQuestFlaggedCompleted(pick) then done = false end
+				local l = Chain.RequiredLevel(pick) or Chain.Level(pick) or 0
+				if not level or l < level then level = l end
+			end
+			table.sort(quests, questOrder)
+			rows[#rows + 1] = { item = itemID, slots = bag[1], kind = bag[2], chance = bag[3],
+				quests = quests, done = done, level = level }
 		end
 	end
-	table.sort(entries, function(a, b)
-		local ra, rb = KIND_RANK[a.kind] or 99, KIND_RANK[b.kind] or 99
-		if ra ~= rb then return ra < rb end
-		if a.kind ~= b.kind then return a.kind < b.kind end
+	table.sort(rows, function(a, b)
+		if a.done ~= b.done then return not a.done end
 		if a.level ~= b.level then return a.level < b.level end
 		if a.slots ~= b.slots then return a.slots > b.slots end
 		return a.item < b.item
 	end)
-	return entries
+	return rows
 end
 
--- Lines for the window, same shape as Describe: { text, color, itemID }.
-function ns.BagLines()
-	local lines = {}
-	local function add(text, color) lines[#lines + 1] = { text, COLORS[color] or color or COLORS.normal } end
-	local entries = ns.BagEntries()
-	if #entries == 0 then
-		add("No quests for this character reward a bag, quiver or ammo pouch.", "dim")
-		return lines
+-- Rows for one filter tab ("all" or a kind), optionally without the done ones.
+function ns.BagFilter(rows, kind, hideDone)
+	local out = {}
+	for _, r in ipairs(rows) do
+		if (kind == "all" or r.kind == kind) and not (hideDone and r.done) then out[#out + 1] = r end
 	end
-	add("Quests this character can get that reward a bag, quiver or ammo pouch. Hover an item to see it.", "dim")
-	local kind
-	for _, e in ipairs(entries) do
-		if e.kind ~= kind then
-			kind = e.kind
-			add(" ")
-			add(KIND_TITLE[kind] or kind, "title")
-		end
-		-- Copies of one quest (same name and giver, different ID) show once; done if any copy is done.
-		local shown, groups = {}, {}
-		for _, q in ipairs(e.quests) do
-			local s = Chain.Starter(q)
-			local key = (Chain.Name(q) or q) .. "|" .. (s and s[1] or "")
-			if groups[key] then
-				table.insert(groups[key], q)
-			else
-				groups[key] = { q }
-				shown[#shown + 1] = groups[key]
-			end
-		end
-		local allDone = true
-		for i, group in ipairs(shown) do
-			local pick = group[1]
-			for _, q in ipairs(group) do
-				if C_QuestLog.IsQuestFlaggedCompleted(q) or C_QuestLog.IsOnQuest(q) then pick = q; break end
-			end
-			if not C_QuestLog.IsQuestFlaggedCompleted(pick) then allDone = false end
-			shown[i] = pick
-		end
-		local text, color = itemLine(e.item)
-		if allDone then text, color = ICON_DONE .. " " .. text .. " - done", COLORS.dim end
-		add(text, color)
-		lines[#lines][3] = e.item
-		local _, _, chance = Chain.Bag(e.item)
-		if chance then add("   Not a sure reward: " .. chance, "warn") end
-		local lastWhere
-		for _, q in ipairs(shown) do
-			add(stepLine(q))
-			local info = Chain.Info(q)
-			local where
-			if info and info.isChain and info.index > 1 then
-				local first, s = info.path[1], Chain.Starter(info.path[1])
-				local start
-				if s and s[2] == "item" and s[1] == questName(first) then
-					start = "Start with the item " .. s[1]
-				else
-					start = "Start with " .. questName(first) .. (whereText(first) and (" from " .. whereText(first)) or "")
-				end
-				where = "      Step " .. info.index .. " of " .. info.total .. ". " .. start
-			else
-				where = whereText(q) and ("      From " .. whereText(q))
-			end
-			if where and where ~= lastWhere then add(where, "dim") end
-			lastWhere = where
-		end
-	end
-	return lines
+	return out
+end
+
+local function trim(s) return (s:gsub("^%s+", "")) end
+
+-- The lines of a row: name (with chance), slots, quest and status, where to go.
+function ns.BagRowText(r)
+	local name = C_Item.GetItemNameByID(r.item)
+	if not name then requestItem(r.item) end
+	local q = quality(r.item)
+	local color = q and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[q]
+	local nameText = name or ("Item " .. r.item)
+	if color and color.hex then nameText = color.hex .. nameText .. "|r" end
+	if r.chance then nameText = nameText .. " " .. CHANCE_COLOR .. "(chance)|r" end
+	local first = r.quests[1]
+	local questText, questColor = stepLine(first)
+	questText = trim(questText)
+	if #r.quests > 1 then questText = questText .. " (+" .. (#r.quests - 1) .. " more)" end
+	local where = ns.BagStart(first)
+	return nameText, r.slots .. " slot " .. r.kind, questText, COLORS[questColor] or COLORS.normal, where
 end
 
 local bagsFrame
 
 local function rowEnter(row)
-	if not row.itemID then return end
+	local r = row.data
+	if not r then return end
 	GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
-	GameTooltip:SetItemByID(row.itemID)
+	GameTooltip:SetItemByID(r.item)
+	GameTooltip:AddLine(" ")
+	GameTooltip:AddLine("Quest Scout", COLORS.title[1], COLORS.title[2], COLORS.title[3])
+	if r.chance then
+		local c = COLORS.warn
+		GameTooltip:AddLine("Not a sure reward: " .. r.chance, c[1], c[2], c[3], true)
+	end
+	for _, q in ipairs(r.quests) do
+		local text, color = stepLine(q)
+		local c = COLORS[color] or COLORS.normal
+		GameTooltip:AddLine(trim(text), c[1], c[2], c[3], true)
+		local _, long = ns.BagStart(q)
+		if long then
+			local d = COLORS.dim
+			GameTooltip:AddLine("   " .. long, d[1], d[2], d[3], true)
+		end
+	end
 	GameTooltip:Show()
+end
+
+local function rowLeave(row)
+	if GameTooltip:GetOwner() == row then GameTooltip:Hide() end
+end
+
+local function oneLine(fs, parent)
+	fs:SetJustifyH("LEFT")
+	fs:SetWordWrap(false)
+	fs:SetPoint("RIGHT", parent, "RIGHT", -6, 0)
+end
+
+local function makeRow(parent)
+	local row = CreateFrame("Button", nil, parent)
+	row:SetHeight(ROW_HEIGHT)
+	row:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
+	row.icon = row:CreateTexture(nil, "ARTWORK")
+	row.icon:SetSize(34, 34)
+	row.icon:SetPoint("TOPLEFT", row, "TOPLEFT", 4, -8)
+	row.slots = row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+	row.slots:SetPoint("TOPRIGHT", row, "TOPRIGHT", -6, -6)
+	row.slots:SetJustifyH("RIGHT")
+	row.name = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+	row.name:SetPoint("TOPLEFT", row.icon, "TOPRIGHT", 8, 2)
+	row.name:SetPoint("RIGHT", row.slots, "LEFT", -8, 0)
+	row.name:SetJustifyH("LEFT")
+	row.name:SetWordWrap(false)
+	row.quest = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	row.quest:SetPoint("TOPLEFT", row.name, "BOTTOMLEFT", 0, -4)
+	oneLine(row.quest, row)
+	row.where = row:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+	row.where:SetPoint("TOPLEFT", row.quest, "BOTTOMLEFT", 0, -3)
+	oneLine(row.where, row)
+	row:SetScript("OnEnter", rowEnter)
+	row:SetScript("OnLeave", rowLeave)
+	return row
+end
+
+local function selectTab(f, index)
+	if PanelTemplates_SetTab then
+		PanelTemplates_SetTab(f, index)
+	else
+		for i, tab in ipairs(f.tabs) do
+			if i == index then tab:LockHighlight() else tab:UnlockHighlight() end
+		end
+	end
 end
 
 local function renderBags()
 	local f = bagsFrame
 	if not (f and f:IsShown()) then return end
-	local content, width = f.content, f.content:GetWidth()
-	local y = 0
-	for i, l in ipairs(ns.BagLines()) do
-		local row = f.rows[i]
-		if not row then
-			row = CreateFrame("Button", nil, content)
-			row.text = row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-			row.text:SetPoint("TOPLEFT", row, "TOPLEFT", 0, 0)
-			row.text:SetJustifyH("LEFT")
-			row.text:SetWordWrap(true)
-			row:SetScript("OnEnter", rowEnter)
-			row:SetScript("OnLeave", hotLeave)
-			f.rows[i] = row
+	local all = ns.BagRows()
+	local hideDone = db.bagsHideDone
+	f.hideDone:SetChecked(hideDone)
+
+	-- Tabs: only kinds this character can get, each with how many it lists.
+	local prev, selected
+	for i, filter in ipairs(FILTERS) do
+		local tab = f.tabs[i]
+		if #ns.BagFilter(all, filter.key, false) > 0 then
+			tab:SetText(filter.label .. " (" .. #ns.BagFilter(all, filter.key, hideDone) .. ")")
+			if PanelTemplates_TabResize then PanelTemplates_TabResize(tab, 0) end
+			tab:ClearAllPoints()
+			if prev then
+				tab:SetPoint("TOPLEFT", prev, "TOPRIGHT", 4, 0)
+			else
+				tab:SetPoint("TOPLEFT", f, "BOTTOMLEFT", 10, 2)
+			end
+			tab:Show()
+			prev = tab
+			if filter.key == db.bagsKind then selected = i end
+		else
+			tab:Hide()
 		end
-		row.text:SetWidth(width)
-		row.text:SetText(l[1])
-		row.text:SetTextColor(l[2][1], l[2][2], l[2][3])
-		row.itemID = l[3]
-		local h = math.max(row.text:GetStringHeight(), 12)
-		row:ClearAllPoints()
-		row:SetPoint("TOPLEFT", content, "TOPLEFT", 0, -y)
-		row:SetSize(width, h)
-		row:Show()
-		y = y + h + 3
-		f.used = i
 	end
-	for i = (f.used or 0) + 1, #f.rows do
-		f.rows[i].itemID = nil
+	if not selected then selected, db.bagsKind = 1, "all" end
+	selectTab(f, selected)
+
+	local rows = ns.BagFilter(all, db.bagsKind, hideDone)
+	local content, width = f.content, f.content:GetWidth()
+	for i, r in ipairs(rows) do
+		local row = f.rows[i] or makeRow(content)
+		f.rows[i] = row
+		row.data = r
+		local name, slots, quest, questColor, where = ns.BagRowText(r)
+		row.icon:SetTexture(C_Item.GetItemIconByID(r.item) or 134400)
+		row.name:SetText(name)
+		row.slots:SetText(slots)
+		row.quest:SetText(quest)
+		row.quest:SetTextColor(questColor[1], questColor[2], questColor[3])
+		row.where:SetText(where or "")
+		row:SetAlpha(r.done and 0.6 or 1)
+		row:ClearAllPoints()
+		row:SetPoint("TOPLEFT", content, "TOPLEFT", 0, -(i - 1) * ROW_HEIGHT)
+		row:SetWidth(width)
+		row:Show()
+	end
+	for i = #rows + 1, #f.rows do
+		f.rows[i].data = nil
 		f.rows[i]:Hide()
 	end
-	content:SetHeight(math.max(y, 1))
+	f.shownRows = #rows
+
+	if #all == 0 then
+		f.empty:SetText("No quests for this character reward a bag, quiver or ammo pouch.")
+	elseif #rows == 0 then
+		f.empty:SetText("You have done all of these. Untick Hide done to see them.")
+	else
+		f.empty:SetText("")
+	end
+	content:SetHeight(math.max(#rows * ROW_HEIGHT, 1))
 end
 
 function ns.ToggleBags()
 	if not bagsFrame then
 		local f = CreateFrame("Frame", "QuestScoutBags", UIParent, "BasicFrameTemplateWithInset")
-		f:SetSize(500, 540)
+		f:SetSize(500, 520)
 		f:SetPoint("CENTER")
 		f:SetFrameStrata("DIALOG")
 		f:SetMovable(true)
@@ -732,13 +836,48 @@ function ns.ToggleBags()
 		local title = f.TitleText or f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
 		if not f.TitleText then title:SetPoint("TOP", f, "TOP", 0, -5) end
 		title:SetText("Quest Scout: bag quests")
+
 		local scroll = CreateFrame("ScrollFrame", nil, f, "UIPanelScrollFrameTemplate")
-		scroll:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -32)
-		scroll:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -32, 12)
+		scroll:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -30)
+		scroll:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -32, 40)
 		local content = CreateFrame("Frame", nil, scroll)
-		content:SetSize(454, 1)
+		content:SetSize(452, 1)
 		scroll:SetScrollChild(content)
 		f.content, f.rows = content, {}
+		f.empty = content:CreateFontString(nil, "OVERLAY", "GameFontDisable")
+		f.empty:SetPoint("TOP", content, "TOP", 0, -20)
+
+		-- Bottom bar: Hide done inside the window, kind tabs hanging below it.
+		local cb = CreateFrame("CheckButton", nil, f, "UICheckButtonTemplate")
+		cb:SetSize(24, 24)
+		cb:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 12, 9)
+		local label = cb.Text or cb.text
+		if not label then
+			label = cb:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+			label:SetPoint("LEFT", cb, "RIGHT", 2, 0)
+		end
+		label:SetText("Hide done")
+		cb:SetScript("OnClick", function(self)
+			db.bagsHideDone = self:GetChecked() and true or false
+			renderBags()
+		end)
+		f.hideDone = cb
+
+		local useTabs = PanelTemplates_SetTab ~= nil
+		f.tabs = {}
+		for i, filter in ipairs(FILTERS) do
+			local tab = CreateFrame("Button", "QuestScoutBagsTab" .. i, f,
+				useTabs and "PanelTabButtonTemplate" or "UIPanelButtonTemplate")
+			tab:SetID(i)
+			if not useTabs then tab:SetSize(76, 22) end
+			tab:SetScript("OnClick", function()
+				db.bagsKind = filter.key
+				renderBags()
+			end)
+			f.tabs[i] = tab
+		end
+		if PanelTemplates_SetNumTabs then PanelTemplates_SetNumTabs(f, #FILTERS) end
+
 		f:HookScript("OnShow", renderBags)
 		if UISpecialFrames then table.insert(UISpecialFrames, "QuestScoutBags") end -- Escape closes it
 		f:Hide()
