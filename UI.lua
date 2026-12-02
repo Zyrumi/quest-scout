@@ -229,7 +229,10 @@ function ns.Describe(questID, gameLevel)
 	if info.finalRewards and #info.finalRewards > 0 then
 		add(" ")
 		add("Reward at the end: " .. questName(info.finalQuest), "title")
-		for _, id in ipairs(info.finalRewards) do add(itemLine(id)) end
+		for _, id in ipairs(info.finalRewards) do
+			add(itemLine(id))
+			lines[#lines][3] = id -- item lines can be hovered in the box
+		end
 	elseif info.finalQuest then
 		add(" ")
 		add("No item reward listed at the end of the chain.", "dim")
@@ -348,14 +351,58 @@ local function boxAnchor(window, x, y)
 	return window, "TOPRIGHT", x, y
 end
 
+-- Invisible hover areas over the reward lines: the box itself is a tooltip and can't be hovered.
+local function hotEnter(hot)
+	if not hot.itemID then return end
+	GameTooltip:SetOwner(hot, "ANCHOR_RIGHT")
+	GameTooltip:SetItemByID(hot.itemID)
+	GameTooltip:Show()
+end
+
+local function hotLeave(hot)
+	if GameTooltip:GetOwner() == hot then GameTooltip:Hide() end
+end
+
+local function placeHotspots(box, lines)
+	box.qsHot = box.qsHot or {}
+	local used, name = 0, box:GetName()
+	for i, l in ipairs(lines) do
+		local fs = l[3] and name and _G[name .. "TextLeft" .. i]
+		if fs then
+			used = used + 1
+			local hot = box.qsHot[used]
+			if not hot then
+				hot = CreateFrame("Button", nil, box)
+				hot:EnableMouse(true)
+				hot:SetScript("OnEnter", hotEnter)
+				hot:SetScript("OnLeave", hotLeave)
+				box.qsHot[used] = hot
+			end
+			hot.itemID = l[3]
+			hot:ClearAllPoints()
+			hot:SetPoint("TOP", fs, "TOP", 0, 1)
+			hot:SetPoint("BOTTOM", fs, "BOTTOM", 0, -1)
+			hot:SetPoint("LEFT", box, "LEFT", 6, 0)
+			hot:SetPoint("RIGHT", box, "RIGHT", -6, 0)
+			hot:Show()
+		end
+	end
+	for i = used + 1, #box.qsHot do
+		box.qsHot[i].itemID = nil
+		box.qsHot[i]:Hide()
+	end
+end
+
 local function placeBox(box, window, questID, x, y)
 	box:SetOwner(window, "ANCHOR_NONE")
 	box:SetFrameStrata("HIGH")
 	box:ClearAllPoints()
 	local anchor, point, ax, ay = boxAnchor(window, x, y)
 	box:SetPoint("TOPLEFT", anchor, point, ax, ay)
-	fillTooltip(box, ns.Describe(questID))
+	local lines = ns.Describe(questID)
+	fillTooltip(box, lines)
 	box:Show()
+	placeHotspots(box, lines)
 end
 
 -- NPC quest window (before you accept)
