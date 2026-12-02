@@ -72,11 +72,10 @@ end
 
 local function listTags(info)
 	local parts = {}
+	if info.breadcrumbFor then parts[#parts + 1] = "breadcrumb" end
 	if info.isChain then
 		parts[#parts + 1] = "chain " .. info.index .. "/" .. info.total
-	elseif info.breadcrumbFor then
-		parts[#parts + 1] = "leads to a quest"
-	else
+	elseif not info.breadcrumbFor then
 		parts[#parts + 1] = "standalone"
 	end
 	if info.instance then
@@ -110,7 +109,7 @@ end
 
 local function stepLine(q, n, current)
 	local level = Chain.Level(q)
-	local text = n .. ". " .. questName(q) .. (level and (" [" .. level .. "]") or "")
+	local text = (n and (n .. ". ") or "") .. questName(q) .. (level and (" [" .. level .. "]") or "")
 	local req = Chain.RequiredLevel(q)
 	local g = ns.Game
 	if q == current then
@@ -183,15 +182,17 @@ function ns.Describe(questID, gameLevel)
 		add(levelLine)
 	end
 
+	if info.breadcrumbFor then
+		add("Breadcrumb quest (optional)")
+		add("Leads you to: " .. questName(info.breadcrumbFor))
+	end
 	if info.isChain then
 		if info.index == 1 then
 			add("Starts a chain of " .. info.total .. " quests")
 		else
 			add("Step " .. info.index .. " of " .. info.total .. " in a chain")
 		end
-	elseif info.breadcrumbFor then
-		add("Leads you on to: " .. questName(info.breadcrumbFor))
-	else
+	elseif not info.breadcrumbFor then
 		add("Standalone quest")
 	end
 	if info.repeatable then add("Repeatable", "dim") end
@@ -212,6 +213,13 @@ function ns.Describe(questID, gameLevel)
 		for i = 1, math.min(3, #info.unlocks) do names[i] = questName(info.unlocks[i]) end
 		local more = #info.unlocks > 3 and (" and " .. (#info.unlocks - 3) .. " more") or ""
 		add("Also unlocks: " .. table.concat(names, ", ") .. more)
+	end
+
+	if #info.breadcrumbs > 0 then
+		add(" ")
+		add(#info.breadcrumbs == 1 and "Breadcrumb quest (optional)" or "Breadcrumb quests (optional)", "title")
+		for i = 1, math.min(4, #info.breadcrumbs) do add(stepLine(info.breadcrumbs[i], nil, questID)) end
+		if #info.breadcrumbs > 4 then add("   and " .. (#info.breadcrumbs - 4) .. " more", "dim") end
 	end
 
 	if info.isChain then
@@ -235,7 +243,7 @@ function ns.Describe(questID, gameLevel)
 		end
 	elseif info.finalQuest then
 		add(" ")
-		add("No item reward listed at the end of the chain.", "dim")
+		add("No item reward listed for " .. questName(info.finalQuest) .. ".", "dim")
 	end
 	return lines
 end
@@ -522,7 +530,7 @@ local function registerSettings()
 		local setting = Settings.RegisterAddOnSetting(category, "QuestScout_" .. key, key, db, "boolean", name, DEFAULTS[key])
 		Settings.CreateCheckbox(category, setting, tip)
 	end
-	addBox("list", "Level and tags in quest lists", "Shows [level] before each quest and short tags like (chain 2/5, leads to dungeon, rare reward) in the quest giver's list.")
+	addBox("list", "Level and tags in quest lists", "Shows [level] before each quest and short tags like (chain 2/5, breadcrumb, leads to dungeon, rare reward) in the quest giver's list.")
 	addBox("hover", "Details when hovering a quest", "Hover a quest in the quest giver's list to see its chain, dungeon and final reward.")
 	addBox("box", "Details beside the quest text", "Shows the chain, dungeon and final reward next to the quest window when you read a quest.")
 	addBox("logBox", "Details beside your quest log", "Shows the same details next to the map when you open a quest in your quest log.")

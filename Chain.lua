@@ -28,17 +28,22 @@ end
 local function build()
 	if follow then return end
 	follow, preds, breadFrom = {}, {}, {}
+	-- A breadcrumb quest only points you to another quest; it is optional, so it is never a chain step.
+	local function isBreadcrumbLink(from, to)
+		local r = ns.QUESTS[from]
+		return r and r[BREAD] == to
+	end
 	for id, row in pairs(ns.QUESTS) do
 		for _, list in ipairs({ row[PRE] or {}, row[PREALL] or {} }) do
 			for _, p in ipairs(list) do
-				if ns.QUESTS[p] then
+				if ns.QUESTS[p] and not isBreadcrumbLink(p, id) then
 					add(follow, p, id)
 					add(preds, id, p)
 				end
 			end
 		end
 		local nxt = row[NEXT]
-		if nxt and nxt > 0 and ns.QUESTS[nxt] and nxt ~= id then
+		if nxt and nxt > 0 and ns.QUESTS[nxt] and nxt ~= id and not isBreadcrumbLink(id, nxt) then
 			add(follow, id, nxt)
 			add(preds, nxt, id)
 		end
@@ -184,6 +189,8 @@ function Chain.Info(id)
 
 	local b = row[BREAD]
 	if b and b > 0 and ns.QUESTS[b] then info.breadcrumbFor = b end
+	-- Breadcrumb quests that lead to this one.
+	info.breadcrumbs = list(breadFrom, id)
 
 	if row[INST] and row[INST] > 0 and ns.INSTANCES[row[INST]] then
 		info.instance = row[INST]
