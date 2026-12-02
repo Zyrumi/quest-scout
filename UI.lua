@@ -450,48 +450,51 @@ end
 ---------------------------------------------------------------------------
 -- Coin marker on the reward choice that sells for the most
 ---------------------------------------------------------------------------
-local function clearMarkers()
-	local frame = QuestInfoRewardsFrame
-	for _, b in ipairs(frame and frame.RewardButtons or {}) do
+-- Works on any reward area: the NPC quest window (offer and hand-in) and the quest log on the map.
+-- Links are looked up the same way the game does when you shift-click a reward.
+local function markRewardFrame(frame, inLog)
+	if not frame then return end
+	local buttons = frame.RewardButtons or {}
+	for _, b in ipairs(buttons) do
 		if b.qsCoin then b.qsCoin:Hide() end
 	end
+	if not db.sellMarker or not frame:IsShown() then return end
+	local best, bestPrice, count, missing = nil, 0, 0, false
+	for _, b in ipairs(buttons) do
+		if b.type == "choice" and b.objectType == "item" and b:IsShown() then
+			local link = inLog and GetQuestLogItemLink("choice", b:GetID()) or (not inLog and GetQuestItemLink("choice", b:GetID()))
+			if link then
+				count = count + 1
+				local price = select(11, C_Item.GetItemInfo(link))
+				if price == nil then
+					missing = true
+					local id = C_Item.GetItemInfoInstant(link)
+					if id then requestItem(id) end
+				elseif price > bestPrice then
+					best, bestPrice = b, price
+				end
+			end
+		end
+	end
+	if count < 2 or not best or missing then return end
+	if not best.qsCoin then
+		local t = best:CreateTexture(nil, "OVERLAY", nil, 7)
+		t:SetSize(16, 16)
+		t:SetTexture("Interface\\MoneyFrame\\UI-GoldIcon")
+		-- Top right of the icon: Pawn draws its upgrade arrow on the left.
+		local icon = best.Icon or best.icon
+		t:SetPoint("TOPRIGHT", icon or best, "TOPRIGHT", 4, 4)
+		best.qsCoin = t
+	end
+	best.qsCoin:Show()
 end
 
 local function markBestSell()
-	clearMarkers()
-	if not db.sellMarker then return end
-	if not (QuestFrameRewardPanel and QuestFrameRewardPanel:IsShown()) then return end
-	if QuestInfoFrame and QuestInfoFrame.questLog then return end
-	local n = GetNumQuestChoices() or 0
-	if n < 2 then return end
-	local best, bestPrice, missing = nil, 0, false
-	for i = 1, n do
-		local link = GetQuestItemLink("choice", i)
-		if link then
-			local price = select(11, C_Item.GetItemInfo(link))
-			if price == nil then
-				missing = true
-				local id = C_Item.GetItemInfoInstant(link)
-				if id then requestItem(id) end
-			elseif price > bestPrice then
-				best, bestPrice = i, price
-			end
-		end
-	end
-	if not best or missing then return end
-	for _, b in ipairs(QuestInfoRewardsFrame.RewardButtons or {}) do
-		if b.type == "choice" and b:GetID() == best and b:IsShown() then
-			if not b.qsCoin then
-				local t = b:CreateTexture(nil, "OVERLAY", nil, 7)
-				t:SetSize(16, 16)
-				t:SetTexture("Interface\\MoneyFrame\\UI-GoldIcon")
-				local icon = b.Icon or b.icon
-				if icon then t:SetPoint("TOPLEFT", icon, "TOPLEFT", -4, 4) else t:SetPoint("TOPLEFT", b, "TOPLEFT", -4, 4) end
-				b.qsCoin = t
-			end
-			b.qsCoin:Show()
-		end
-	end
+	markRewardFrame(QuestInfoRewardsFrame, false)
+end
+
+local function markLogBestSell()
+	markRewardFrame(MapQuestInfoRewardsFrame, true)
 end
 
 -- Adds a line to item tooltips over the marked choice.
@@ -513,6 +516,7 @@ Refresh = function()
 	if box and box:IsShown() then showBox() end
 	if logBox and logBox:IsShown() then showLogBox() end
 	markBestSell()
+	markLogBestSell()
 end
 
 local function updateGame()
@@ -534,7 +538,7 @@ local function registerSettings()
 	addBox("hover", "Details when hovering a quest", "Hover a quest in the quest giver's list to see its chain, dungeon and final reward.")
 	addBox("box", "Details beside the quest text", "Shows the chain, dungeon and final reward next to the quest window when you read a quest.")
 	addBox("logBox", "Details beside your quest log", "Shows the same details next to the map when you open a quest in your quest log.")
-	addBox("sellMarker", "Mark the reward that sells for the most", "Puts a gold coin on the reward choice with the highest sell price when you hand in a quest.")
+	addBox("sellMarker", "Mark the reward that sells for the most", "Puts a gold coin on the reward choice with the highest sell price, in the quest window and in your quest log.")
 	Settings.RegisterAddOnCategory(category)
 	ns.category = category
 end
@@ -556,11 +560,11 @@ events:SetScript("OnEvent", function(self, event, arg1, arg2)
 		if QuestFrameGreetingPanel_OnShow then hooksecurefunc("QuestFrameGreetingPanel_OnShow", refreshGreeting) end
 		if GossipFrame and GossipFrame.Update then hooksecurefunc(GossipFrame, "Update", refreshGossip) end
 		if QuestFrameDetailPanel then
-			QuestFrameDetailPanel:HookScript("OnShow", function() C_Timer.After(0, showBox) end)
+			QuestFrameDetailPanel:HookScript("OnShow", function() C_Timer.After(0, function() showBox(); markBestSell() end) end)
 			QuestFrameDetailPanel:HookScript("OnHide", hideBox)
 		end
 		if QuestMapFrame_ShowQuestDetails then
-			hooksecurefunc("QuestMapFrame_ShowQuestDetails", function() C_Timer.After(0, showLogBox) end)
+			hooksecurefunc("QuestMapFrame_ShowQuestDetails", function() C_Timer.After(0, function() showLogBox(); markLogBestSell() end) end)
 		end
 		if QuestMapFrame and QuestMapFrame.DetailsFrame then
 			QuestMapFrame.DetailsFrame:HookScript("OnHide", hideLogBox)
