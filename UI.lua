@@ -1,4 +1,5 @@
--- Quest Scout: shows quest level, chain role, dungeon lead and final reward in the quest giver windows.
+-- Quest Scout: shows quest level, chain role, dungeon lead and final reward in the quest giver windows,
+-- and lists the quests that reward bags, quivers and ammo pouches (/qsc bags).
 local ADDON, ns = ...
 local Chain = ns.Chain
 
@@ -62,6 +63,38 @@ local function rewardWord(items)
 	if q and q == 3 then return "rare reward" end
 end
 
+local KIND_ORDER = { "bag", "reagent bag", "soul bag", "quiver", "ammo pouch" }
+local KIND_RANK = {}
+for i, k in ipairs(KIND_ORDER) do KIND_RANK[k] = i end
+
+-- "14 slot bag", "6 slot reagent bag", "12 slot quiver"
+local function bagText(itemID)
+	local slots, kind, chance = Chain.Bag(itemID)
+	if slots then return (chance and "maybe " or "") .. slots .. " slot " .. kind end
+end
+
+-- All bag-type choices of a quest, biggest first: "10 slot bag or 12 slot quiver".
+local function bagWords(items)
+	local list = {}
+	for _, id in ipairs(items or {}) do
+		if Chain.Bag(id) then list[#list + 1] = id end
+	end
+	table.sort(list, function(a, b)
+		local sa, ka = Chain.Bag(a)
+		local sb, kb = Chain.Bag(b)
+		if sa ~= sb then return sa > sb end
+		local ra, rb = KIND_RANK[ka] or 99, KIND_RANK[kb] or 99
+		if ra ~= rb then return ra < rb end
+		return a < b
+	end)
+	local words, seen = {}, {}
+	for _, id in ipairs(list) do
+		local t = bagText(id)
+		if not seen[t] then seen[t] = true; words[#words + 1] = t end
+	end
+	if #words > 0 then return table.concat(words, " or ") end
+end
+
 ---------------------------------------------------------------------------
 -- Short tags for the quest lists
 ---------------------------------------------------------------------------
@@ -87,6 +120,13 @@ local function listTags(info)
 	end
 	local word = rewardWord(info.finalRewards or Chain.Rewards(info.id))
 	if word then parts[#parts + 1] = word end
+	local bags = bagWords(Chain.Bags(info.id))
+	if bags then
+		parts[#parts + 1] = bags
+	elseif info.finalQuest then
+		bags = bagWords(Chain.Bags(info.finalQuest))
+		if bags then parts[#parts + 1] = bags .. " at the end" end
+	end
 	return " (" .. table.concat(parts, ", ") .. ")"
 end
 
@@ -152,7 +192,10 @@ local function itemLine(itemID)
 	if not name then requestItem(itemID) end
 	local color = q and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[q]
 	local text = (icon and ("|T" .. icon .. ":16|t ") or "") .. (name or ("Item " .. itemID))
-	if q and q >= 3 then text = text .. (q >= 4 and " (epic)" or " (rare)") end
+	local notes = {}
+	if q and q >= 3 then notes[#notes + 1] = q >= 4 and "epic" or "rare" end
+	notes[#notes + 1] = bagText(itemID)
+	if #notes > 0 then text = text .. " (" .. table.concat(notes, ", ") .. ")" end
 	if color then return text, { color.r, color.g, color.b } end
 	return text, COLORS.normal
 end
@@ -508,6 +551,203 @@ local function onRewardTooltip(tip)
 end
 
 ---------------------------------------------------------------------------
+-- Bag quests window (/qsc bags)
+---------------------------------------------------------------------------
+local KIND_TITLE = { bag = "Bags", ["reagent bag"] = "Reagent bags", ["soul bag"] = "Soul bags",
+	quiver = "Quivers", ["ammo pouch"] = "Ammo pouches" }
+
+local function placeText(area, x, y)
+	local name = C_Map and C_Map.GetAreaInfo and C_Map.GetAreaInfo(area)
+	name = name or ("Zone " .. area)
+	if x and x > 0 then return ("%s %.1f, %.1f"):format(name, x, y) end
+	return name
+end
+
+-- "Verna Furlbrow, Westfall 59.9, 19.4" (two zones for quest givers that move, like the Darkmoon Faire)
+local function whereText(questID)
+	local s = Chain.Starter(questID)
+	if not s then return nil end
+	if s[2] == "item" then return "the item " .. s[1] end
+	local places = {}
+	for i = 3, #s, 3 do places[#places + 1] = placeText(s[i], s[i + 1], s[i + 2]) end
+	if #places == 0 then return s[1] end
+	return s[1] .. ", " .. table.concat(places, " or ")
+end
+
+-- Bag-type rewards this character can get by quest, grouped by kind, lowest level first.
+function ns.BagEntries()
+	local entries = {}
+	for itemID, bag in pairs(ns.BAGS or {}) do
+		local quests, level = {}, nil
+		for q, items in pairs(ns.BAG_QUESTS or {}) do
+			for _, i in ipairs(items) do
+				if i == itemID and Chain.Allowed(q) then
+					quests[#quests + 1] = q
+					local l = Chain.RequiredLevel(q) or Chain.Level(q) or 0
+					if not level or l < level then level = l end
+				end
+			end
+		end
+		if #quests > 0 then
+			table.sort(quests)
+			entries[#entries + 1] = { item = itemID, slots = bag[1], kind = bag[2], quests = quests, level = level }
+		end
+	end
+	table.sort(entries, function(a, b)
+		local ra, rb = KIND_RANK[a.kind] or 99, KIND_RANK[b.kind] or 99
+		if ra ~= rb then return ra < rb end
+		if a.kind ~= b.kind then return a.kind < b.kind end
+		if a.level ~= b.level then return a.level < b.level end
+		if a.slots ~= b.slots then return a.slots > b.slots end
+		return a.item < b.item
+	end)
+	return entries
+end
+
+-- Lines for the window, same shape as Describe: { text, color, itemID }.
+function ns.BagLines()
+	local lines = {}
+	local function add(text, color) lines[#lines + 1] = { text, COLORS[color] or color or COLORS.normal } end
+	local entries = ns.BagEntries()
+	if #entries == 0 then
+		add("No quests for this character reward a bag, quiver or ammo pouch.", "dim")
+		return lines
+	end
+	add("Quests this character can get that reward a bag, quiver or ammo pouch. Hover an item to see it.", "dim")
+	local kind
+	for _, e in ipairs(entries) do
+		if e.kind ~= kind then
+			kind = e.kind
+			add(" ")
+			add(KIND_TITLE[kind] or kind, "title")
+		end
+		-- Copies of one quest (same name and giver, different ID) show once; done if any copy is done.
+		local shown, groups = {}, {}
+		for _, q in ipairs(e.quests) do
+			local s = Chain.Starter(q)
+			local key = (Chain.Name(q) or q) .. "|" .. (s and s[1] or "")
+			if groups[key] then
+				table.insert(groups[key], q)
+			else
+				groups[key] = { q }
+				shown[#shown + 1] = groups[key]
+			end
+		end
+		local allDone = true
+		for i, group in ipairs(shown) do
+			local pick = group[1]
+			for _, q in ipairs(group) do
+				if C_QuestLog.IsQuestFlaggedCompleted(q) or C_QuestLog.IsOnQuest(q) then pick = q; break end
+			end
+			if not C_QuestLog.IsQuestFlaggedCompleted(pick) then allDone = false end
+			shown[i] = pick
+		end
+		local text, color = itemLine(e.item)
+		if allDone then text, color = ICON_DONE .. " " .. text .. " - done", COLORS.dim end
+		add(text, color)
+		lines[#lines][3] = e.item
+		local _, _, chance = Chain.Bag(e.item)
+		if chance then add("   Not a sure reward: " .. chance, "warn") end
+		local lastWhere
+		for _, q in ipairs(shown) do
+			add(stepLine(q))
+			local info = Chain.Info(q)
+			local where
+			if info and info.isChain and info.index > 1 then
+				local first, s = info.path[1], Chain.Starter(info.path[1])
+				local start
+				if s and s[2] == "item" and s[1] == questName(first) then
+					start = "Start with the item " .. s[1]
+				else
+					start = "Start with " .. questName(first) .. (whereText(first) and (" from " .. whereText(first)) or "")
+				end
+				where = "      Step " .. info.index .. " of " .. info.total .. ". " .. start
+			else
+				where = whereText(q) and ("      From " .. whereText(q))
+			end
+			if where and where ~= lastWhere then add(where, "dim") end
+			lastWhere = where
+		end
+	end
+	return lines
+end
+
+local bagsFrame
+
+local function rowEnter(row)
+	if not row.itemID then return end
+	GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
+	GameTooltip:SetItemByID(row.itemID)
+	GameTooltip:Show()
+end
+
+local function renderBags()
+	local f = bagsFrame
+	if not (f and f:IsShown()) then return end
+	local content, width = f.content, f.content:GetWidth()
+	local y = 0
+	for i, l in ipairs(ns.BagLines()) do
+		local row = f.rows[i]
+		if not row then
+			row = CreateFrame("Button", nil, content)
+			row.text = row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+			row.text:SetPoint("TOPLEFT", row, "TOPLEFT", 0, 0)
+			row.text:SetJustifyH("LEFT")
+			row.text:SetWordWrap(true)
+			row:SetScript("OnEnter", rowEnter)
+			row:SetScript("OnLeave", hotLeave)
+			f.rows[i] = row
+		end
+		row.text:SetWidth(width)
+		row.text:SetText(l[1])
+		row.text:SetTextColor(l[2][1], l[2][2], l[2][3])
+		row.itemID = l[3]
+		local h = math.max(row.text:GetStringHeight(), 12)
+		row:ClearAllPoints()
+		row:SetPoint("TOPLEFT", content, "TOPLEFT", 0, -y)
+		row:SetSize(width, h)
+		row:Show()
+		y = y + h + 3
+		f.used = i
+	end
+	for i = (f.used or 0) + 1, #f.rows do
+		f.rows[i].itemID = nil
+		f.rows[i]:Hide()
+	end
+	content:SetHeight(math.max(y, 1))
+end
+
+function ns.ToggleBags()
+	if not bagsFrame then
+		local f = CreateFrame("Frame", "QuestScoutBags", UIParent, "BasicFrameTemplateWithInset")
+		f:SetSize(500, 540)
+		f:SetPoint("CENTER")
+		f:SetFrameStrata("DIALOG")
+		f:SetMovable(true)
+		f:SetClampedToScreen(true)
+		f:EnableMouse(true)
+		f:RegisterForDrag("LeftButton")
+		f:SetScript("OnDragStart", f.StartMoving)
+		f:SetScript("OnDragStop", f.StopMovingOrSizing)
+		local title = f.TitleText or f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+		if not f.TitleText then title:SetPoint("TOP", f, "TOP", 0, -5) end
+		title:SetText("Quest Scout: bag quests")
+		local scroll = CreateFrame("ScrollFrame", nil, f, "UIPanelScrollFrameTemplate")
+		scroll:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -32)
+		scroll:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -32, 12)
+		local content = CreateFrame("Frame", nil, scroll)
+		content:SetSize(454, 1)
+		scroll:SetScrollChild(content)
+		f.content, f.rows = content, {}
+		f:HookScript("OnShow", renderBags)
+		if UISpecialFrames then table.insert(UISpecialFrames, "QuestScoutBags") end -- Escape closes it
+		f:Hide()
+		bagsFrame = f
+	end
+	if bagsFrame:IsShown() then bagsFrame:Hide() else bagsFrame:Show() end
+end
+
+---------------------------------------------------------------------------
 -- Refresh, settings, events
 ---------------------------------------------------------------------------
 Refresh = function()
@@ -517,6 +757,7 @@ Refresh = function()
 	if logBox and logBox:IsShown() then showLogBox() end
 	markBestSell()
 	markLogBestSell()
+	renderBags()
 end
 
 local function updateGame()
@@ -583,6 +824,7 @@ events:SetScript("OnEvent", function(self, event, arg1, arg2)
 	elseif event == "PLAYER_LEVEL_UP" then
 		updateGame()
 		ns.Game.level = arg1 or ns.Game.level
+		queueRefresh()
 	elseif event == "ITEM_DATA_LOAD_RESULT" then
 		if pending[arg1] then
 			pending[arg1] = nil
@@ -592,13 +834,19 @@ events:SetScript("OnEvent", function(self, event, arg1, arg2)
 		C_Timer.After(0, markBestSell)
 	elseif event == "QUEST_TURNED_IN" then
 		Chain.Reset()
+		queueRefresh()
 	end
 end)
 
 SLASH_QUESTSCOUT1 = "/questscout"
 SLASH_QUESTSCOUT2 = "/qsc"
-SlashCmdList.QUESTSCOUT = function()
+SlashCmdList.QUESTSCOUT = function(msg)
+	if (msg or ""):lower():match("^%s*bags?%s*$") then
+		ns.ToggleBags()
+		return
+	end
 	if ns.category and Settings.OpenToCategory then
 		Settings.OpenToCategory(ns.category:GetID())
 	end
+	print("|cffffd100Quest Scout:|r type /qsc bags for quests that reward bags, quivers and ammo pouches.")
 end

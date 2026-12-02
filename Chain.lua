@@ -164,7 +164,34 @@ function Chain.Row(id) return ns.QUESTS[id] end
 function Chain.Name(id) local r = ns.QUESTS[id]; return r and r[NAME] end
 function Chain.Level(id) local r = ns.QUESTS[id]; return r and r[LEVEL] ~= 0 and r[LEVEL] or nil end
 function Chain.RequiredLevel(id) local r = ns.QUESTS[id]; return r and r[REQ] ~= 0 and r[REQ] or nil end
-function Chain.Rewards(id) local r = ns.QUESTS[id]; return r and r[REWARDS] or nil end
+-- Reward items. The quest row keeps the six best; bag-type rewards are always added.
+local rewardMemo = {}
+function Chain.Rewards(id)
+	if rewardMemo[id] ~= nil then return rewardMemo[id] or nil end
+	local r = ns.QUESTS[id]
+	local items = r and r[REWARDS]
+	local bags = ns.BAG_QUESTS and ns.BAG_QUESTS[id]
+	if bags then
+		local out, have = {}, {}
+		for _, i in ipairs(items or {}) do out[#out + 1] = i; have[i] = true end
+		for _, i in ipairs(bags) do if not have[i] then out[#out + 1] = i end end
+		items = out
+	end
+	rewardMemo[id] = items or false
+	return items
+end
+
+-- Bag-type items (bags, reagent and soul bags, quivers, ammo pouches) this quest rewards.
+function Chain.Bags(id) return ns.BAG_QUESTS and ns.BAG_QUESTS[id] end
+-- Slots, kind ("bag", "reagent bag", "quiver", ...) and, when the quest only gives it by chance,
+-- a note saying how. nil when the item is not a bag-type item.
+function Chain.Bag(itemID)
+	local b = ns.BAGS and ns.BAGS[itemID]
+	if b then return b[1], b[2], b[3] end
+end
+-- Who starts a quest: name, "npc" / "object" / "item", then area ID, x, y for up to two zones.
+-- Only kept for bag quests and the quests before them in their chains.
+function Chain.Starter(id) return ns.STARTERS and ns.STARTERS[id] end
 
 -- Everything the windows show about one quest. nil if the quest is not in the data.
 function Chain.Info(id)
