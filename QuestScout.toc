@@ -1,7 +1,7 @@
 ## Interface: 16001
 ## Title: Quest Scout
-## Notes: Shows quest level, chain step, dungeon lead and final reward in the quest giver windows.
-## Version: 0.1.0
+## Notes: Shows quest level, chain step, breadcrumb and repeatable quests, dungeon lead, final reward and quest bags in the quest giver windows and your quest log.
+## Version: 0.2.0
 ## SavedVariables: QuestScoutDB
 ## X-License: GPL-3.0 (quest data from QuestieDB, GPL-3.0)
 
