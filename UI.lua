@@ -104,6 +104,26 @@ local function levelText(level)
 	return ""
 end
 
+-- Repeatable / daily / weekly. The game knows this for quests it offers or that are in your log;
+-- what it says is remembered per quest, because the quest data misses it for many Forever quests.
+local REPEAT_WORDS = { [1] = "daily", [2] = "weekly" }
+function ns.NoteRepeat(questID, repeatable, frequency)
+	if not (db and questID) then return end
+	local word = (frequency and REPEAT_WORDS[frequency]) or ((repeatable or (frequency and frequency > 0)) and "repeatable")
+	if word then db.repeatable[questID] = word end
+end
+
+local function noteRepeatFromLog(questID)
+	if C_QuestLog.IsRepeatableQuest then
+		local ok, rep = pcall(C_QuestLog.IsRepeatableQuest, questID)
+		if ok and rep == true then ns.NoteRepeat(questID, true) end
+	end
+end
+
+local function repeatWord(info)
+	return (db and db.repeatable[info.id]) or (info.repeatable and "repeatable") or nil
+end
+
 local function listTags(info)
 	local parts = {}
 	if info.breadcrumbFor then parts[#parts + 1] = "breadcrumb" end
@@ -112,6 +132,8 @@ local function listTags(info)
 	elseif not info.breadcrumbFor then
 		parts[#parts + 1] = "standalone"
 	end
+	local again = repeatWord(info)
+	if again then parts[#parts + 1] = again end
 	if info.instance then
 		local _, raid = Chain.InstanceName(info.instance)
 		parts[#parts + 1] = raid and "raid" or "dungeon"
@@ -215,7 +237,7 @@ function ns.Describe(questID, gameLevel)
 	local g = ns.Game
 	local level = (gameLevel and gameLevel > 0) and gameLevel or info.level
 	local levelLine = level and ("Level " .. level) or "Level unknown"
-	if info.required then
+	if info.required and info.required > 1 then
 		levelLine = levelLine .. ", needs level " .. info.required
 		if g.level and info.required > g.level then
 			add(levelLine .. " (you are " .. g.level .. ")", "warn")
@@ -239,7 +261,8 @@ function ns.Describe(questID, gameLevel)
 	elseif not info.breadcrumbFor then
 		add("Standalone quest")
 	end
-	if info.repeatable then add("Repeatable", "dim") end
+	local again = repeatWord(info)
+	if again then add((again:gsub("^%l", string.upper)) .. " quest") end
 
 	if info.instance then
 		local name, raid = Chain.InstanceName(info.instance)
@@ -335,6 +358,7 @@ end
 local function decorateGossip(button, info, available)
 	if not (button and info and info.questID) then return end
 	button.qsQuest, button.qsLevel = available and info.questID or nil, info.questLevel
+	ns.NoteRepeat(info.questID, info.repeatable, info.frequency)
 	hookHover(button)
 	local text = ns.DecorateTitle(info.questID, info.title, info.questLevel, available)
 	button:SetFormattedText(gossipDisplay(info), text)
@@ -374,7 +398,9 @@ local function refreshGreeting()
 	for button in pool:EnumerateActive() do
 		local index, questID, title, available = button:GetID(), nil, nil, button.isActive == 0
 		if available then
-			questID = select(5, GetAvailableQuestInfo(index))
+			local _, frequency, isRepeatable, _, id = GetAvailableQuestInfo(index)
+			questID = id
+			ns.NoteRepeat(questID, isRepeatable, frequency)
 			title = GetAvailableTitle(index)
 		else
 			questID = GetActiveQuestID(index)
@@ -470,6 +496,7 @@ local function showBox()
 	if not box then
 		box = CreateFrame("GameTooltip", "QuestScoutBox", QuestFrame, "GameTooltipTemplate")
 	end
+	noteRepeatFromLog(questID)
 	placeBox(box, QuestFrame, questID, 4, -30)
 end
 
@@ -488,6 +515,7 @@ local function showLogBox()
 	if not logBox then
 		logBox = CreateFrame("GameTooltip", "QuestScoutLogBox", window, "GameTooltipTemplate")
 	end
+	noteRepeatFromLog(questID)
 	placeBox(logBox, window, questID, 4, -30)
 end
 
@@ -993,6 +1021,7 @@ events:SetScript("OnEvent", function(self, event, arg1, arg2)
 		db = QuestScoutDB
 		for k, v in pairs(DEFAULTS) do if db[k] == nil then db[k] = v end end
 		db.quality = db.quality or {}
+		db.repeatable = db.repeatable or {}
 		updateGame()
 		registerSettings()
 
