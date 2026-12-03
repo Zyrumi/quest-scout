@@ -531,10 +531,11 @@ local function markRewardFrame(frame, inLog)
 		if b.qsCoin then b.qsCoin:Hide() end
 	end
 	if not db.sellMarker or not frame:IsShown() then return end
+	local getLink = inLog and GetQuestLogItemLink or GetQuestItemLink
 	local best, bestPrice, count, missing = nil, 0, 0, false
 	for _, b in ipairs(buttons) do
 		if b.type == "choice" and b.objectType == "item" and b:IsShown() then
-			local link = inLog and GetQuestLogItemLink("choice", b:GetID()) or (not inLog and GetQuestItemLink("choice", b:GetID()))
+			local link = getLink("choice", b:GetID())
 			if link then
 				count = count + 1
 				local price = select(11, C_Item.GetItemInfo(link))
